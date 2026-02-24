@@ -2,14 +2,13 @@
 
 A Python package for Near-field to Far-field Transformation Algorithm for Antenna Measurement System.
 
-> [!WARNING]  
-> This package is under construction!
-
 ## Features
 This package only implements near-field to far-field transformation in spherical coordinates, supporting both scalar and vector forms.
 
 ## How to use
 - see [example](example.py)
+- This package uses r for radial distance, theta for polar angle, and phi for azimuthal angle.
+Beware: do not switch theta and phi!
 
 ## Python package's dependencies
 - [NumPy](https://numpy.org/) 1.26.4

@@ -40,41 +40,6 @@ def spherical_radial_function(c, n, z, derivative=False):
         case _:
             raise ValueError("c must be 1, 2, 3, or 4.")
 
-def associated_legendre_function(m, n, z, normalized=False):
-    """
-    Compute the associated Legendre function P_n^m(z).
-    
-    This is the associated Legendre function of nth degree and mth order.
-    
-    Parameters
-    ----------
-    m : int
-        Order (must be non-negative and m ≤ n).
-    n : int
-        Degree (must be positive integer).
-    z : float or array-like
-        Argument
-    normalized : bool, optional
-        If True, the value of the normalized associated Legendre function is returned.
-    
-    Returns
-    -------
-    float or array-like
-        Value of the associated Legendre function P_n^m(z).
-    """
-    if m < 0:
-        raise ValueError(f"Order m={m} must be non-negative")
-    if m > n:
-        raise ValueError(f"Order m={m} must satisfy m ≤ n={n}")
-    if n < 1:
-        raise ValueError(f"Degree n={n} must be positive")
-    
-    if normalized:
-        norm = np.sqrt( (2 * n + 1) / 2 * special.factorial(n - m) / special.factorial(n + m) )
-        return norm * special.lpmv(m, n, z)
-
-    return special.lpmv(m, n, z)
-
 def associated_legendre_function_sequence(m, n, z, normalized=False):
     """
     Compute the sequence of associated Legendre functions.
@@ -121,40 +86,27 @@ def spherical_power_norm(m, n):
     
     Parameters
     ----------
-    m : int
+    m : ndarray
         Order (must be non-negative integer).
-    n : int
+    n : ndarray
         Degree (must be non-negative integer).
     
     Returns
     -------
-    power_norm : float
+    power_norm : ndarray
         The power normalization
     """
-    if isinstance(m, np.ndarray) and isinstance(n, np.ndarray):
+    A = 1 / np.sqrt(2 * np.pi)    # shape () → broadcasts
 
-        assert m.ndim == 1
-        assert n.ndim == 1
+    # Handle n=0 safely
+    B = np.zeros_like(n, dtype=float)
+    mask = n > 0
+    B[mask] = 1.0 / np.sqrt(n[mask] * (n[mask] + 1))
 
-        m = m[:, np.newaxis]          # shape (len(m), 1)
-        n = n[np.newaxis, :]          # shape (1, len(n))
+    # Condon-Shortley phase (safe for m=0)
+    C = (-1.0) ** m               # shape (len(m), 1) → broadcasts
 
-        A = 1 / np.sqrt(2 * np.pi)    # shape () → broadcasts
-
-        # Handle n=0 safely
-        B = np.zeros_like(n, dtype=float)
-        mask = n > 0
-        B[mask] = 1.0 / np.sqrt(n[mask] * (n[mask] + 1))
-
-        # Condon-Shortley phase (safe for m=0)
-        C = (-1.0) ** m               # shape (len(m), 1) → broadcasts
-
-        return A * B * C
-    else:
-        A = 1 / np.sqrt(2 * np.pi)
-        B = 1 / np.sqrt(n * (n + 1))
-        C = 1 if m == 0 else np.power(-m/np.abs(m), m)
-        return A * B * C
+    return A * B * C
 
 
 
@@ -166,24 +118,22 @@ def spherical_power_norm(m, n):
 
 
 
-def spherical_scalar_wave_equation(wavelength, c, m, n, r, theta, phi):
+def spherical_scalar_wave_equation(wavelength, c, max_n, r, theta, phi):
     """
     Solve the scalar wave equation in spherical coordinates.
     
     Parameters
     ----------
     wavelength : float
-        Wavelength of the wave (in same units as r). Must be positive.
+        Wavelength of the wave. Must be positive.
     c : int
         Type of spherical radial function:
         1 - spherical Bessel function j_n(kr) (regular at origin)
         2 - spherical Neumann function y_n(kr) (singular at origin)
         3 - spherical Hankel function of the first kind h_n^(1)(kr)
         4 - spherical Hankel function of the second kind h_n^(2)(kr)
-    m : int
-        Order (must be non-negative and m ≤ n).
-    n : int
-        Degree (must be positive integer).
+    max_n : int
+        Maximum nth degree to include.
     r : float or array-like
         Radial coordinate (distance from origin). Must be non-negative.
     theta : float or array-like
@@ -194,23 +144,42 @@ def spherical_scalar_wave_equation(wavelength, c, m, n, r, theta, phi):
     
     Returns
     -------
-    float or array-like
-        Value of the scalar wave function ψ(r,θ,φ) at the specified coordinates.
-        The shape matches the broadcast shape of input arrays r, theta, phi.
+    np.ndarray
+        Shape: (2 * m + 1, n + 1, n_theta, n_phi) for all orders -m..m and degrees 0..n
+        m.shape: 0.,  1.,  2., ..., -3., -2., -1.
     """
     if wavelength <= 0:
         raise ValueError(f"Wavelength must be positive, got {wavelength}")
     if np.any(r < 0):
         raise ValueError("Radial coordinate r must be non-negative")
 
+    n_theta, n_phi = r.shape
+    m = n = max_n
+
     k = 2 * np.pi / wavelength
+    kr = k * r
 
-    power_norm = spherical_power_norm(m, n)
-    z = spherical_radial_function(c, n, k * r)
-    p_mn = associated_legendre_function(np.abs(m), n, np.cos(theta), normalized=True)
-    phi_part = np.exp(1j * m * phi)
+    cos_theta = np.cos(theta)
+    
+    ms = np.concatenate([np.arange(m+1), np.arange(-m, 0)])
+    ms = ms.reshape((2*m+1, 1) + (1,) * r.ndim)
 
-    return power_norm * z * p_mn * phi_part
+    ns = np.arange(0, n+1)
+    ns = ns.reshape((1, n+1) + (1,) * r.ndim)
+
+    power_norm = spherical_power_norm(ms, ns)
+
+    Z_values = spherical_radial_function(c, ns, kr)
+
+    P_values, P_derivs = associated_legendre_function_sequence(m, n, cos_theta, normalized=True)
+    P_values = np.concatenate([P_values, P_values[1:][::-1]])
+
+    exp_phi = np.exp(1j * ms * phi)
+
+    result = power_norm * Z_values * P_values * exp_phi
+    assert result.shape == (2 * m + 1, n + 1, n_theta, n_phi)
+
+    return result
 
 def spherical_scalar_wave_coefficients(field_data, r, theta, phi, wavelength, c, max_n):
     """
@@ -218,64 +187,61 @@ def spherical_scalar_wave_coefficients(field_data, r, theta, phi, wavelength, c,
     
     Parameters
     ----------
-    field_data : array-like, shape (N_points,)
-        Field values ψ at N points.
-    r, theta, phi : array-like, shape (N_points,)
-        Coordinates of the N points.
+    field_data : 2D ndarray, complex
+        Field values, shape (n_theta, n_phi)
+    r : 2D ndarray
+        Radial distance, shape (n_theta, n_phi)
+    theta : 2D ndarray
+        polar angle, 0 <= theta <= pi, shape (n_theta, n_phi)
+    phi : 2D ndarray
+        azimuthal angle, 0 <= theta <= 2 pi, shape (n_theta, n_phi)
     wavelength : float
         Wavelength for the radial functions.
-    c : int
+    c : float
         Type of radial function.
+        c = 1 - spherical Bessel function
+        c = 2 - spherical Neumann function
+        c = 3 - spherical Hankel function of the first kind
+        c = 4 - spherical Hankel function of the second kind
     max_n : int
         Maximum nth degree to include.
     
     Returns
     -------
-    coefficients : numpy structured array
-        Structured array with fields:
-        - 'm' : int, azimuthal quantum number
-        - 'n' : int, principal quantum number  
-        - 'coefficient' : complex, coefficient value
+    coefficients : ndarray, complex
+        shape (2 * max_n + 1, max_n + 1)
     """
     field_data = np.asarray(field_data, dtype=complex)
-    r          = np.asarray(r)
+    r          = np.full_like(field_data, r) if isinstance(r, float) else np.asarray(r)
     theta      = np.asarray(theta)
     phi        = np.asarray(phi)
 
     assert field_data.shape == r.shape == theta.shape == phi.shape,\
         f"{field_data.shape} != {r.shape} != {theta.shape} != {phi.shape}"
 
-    # Define dtype for structured array
-    dtype = np.dtype([
-        ('m', np.int32),
-        ('n', np.int32),
-        ('coefficient', np.complex128),
-    ])
-    
-    # Calculate total number of num_coefficients
-    num_coefficients = sum(n + n + 1 for n in range(1, max_n + 1))
-    coefficients = np.zeros(num_coefficients, dtype=dtype)
-    
+    wave = spherical_scalar_wave_equation(
+        wavelength, c, max_n, r, theta, phi
+    )
+    # Shape: (2 * m + 1, n + 1, n_theta, n_phi)
+
     weights = np.sin(theta) # try to solve high value at poles
 
-    idx = 0
+    coeffs = np.zeros(shape=(2 * max_n + 1, max_n + 1), dtype=complex)
+
     for n in range(1, max_n + 1):
         for m in range(-n, n + 1):
 
-            basis = spherical_scalar_wave_equation(
-                wavelength, c, m, n, r, theta, phi
-            )
+            basis = wave[m][n] # Shape: (n_theta, n_phi)
             
-            coefficient = np.sum(weights * field_data * basis.conj())
+            coeff = np.sum(weights * field_data * basis.conj())
             
             least_squares = np.sum(weights * np.abs(basis)**2)
             if np.abs(least_squares) > 1e-14:
-                coefficient /= least_squares
+                coeff /= least_squares
 
-            coefficients[idx] = (m, n, coefficient)
-            idx += 1
-    
-    return coefficients
+            coeffs[m][n] = coeff
+
+    return coeffs
 
 def spherical_scalar_wave_reconstruct(coefficients, r, theta, phi, wavelength, c):
     """
@@ -283,10 +249,14 @@ def spherical_scalar_wave_reconstruct(coefficients, r, theta, phi, wavelength, c
     
     Parameters
     ----------
-    coefficients : numpy structured array
+    coefficients : ndarray
         From spherical_scalar_wave_coefficients.
-    r, theta, phi : array-like, shape (N_points,)
-        Coordinates of the N points.
+    r : 2D ndarray
+        Radial distance, shape (n_theta, n_phi)
+    theta : 2D ndarray
+        polar angle, 0 <= theta <= pi, shape (n_theta, n_phi)
+    phi : 2D ndarray
+        azimuthal angle, 0 <= theta <= 2 pi, shape (n_theta, n_phi)
     wavelength : float
         Wavelength for the radial functions.
     c : int
@@ -299,20 +269,26 @@ def spherical_scalar_wave_reconstruct(coefficients, r, theta, phi, wavelength, c
     reconstructed_field : array-like
         Field reconstructed from the coefficients
     """
-    r     = np.asarray(r)
     theta = np.asarray(theta)
     phi   = np.asarray(phi)
+    r     = np.full_like(phi, r) if isinstance(r, float) else np.asarray(r)
 
     assert r.shape == theta.shape == phi.shape
-    
+
+    assert coefficients.ndim == 2
+    assert (coefficients.shape[0] - 1) // 2 == coefficients.shape[1] - 1
+    max_n = coefficients.shape[1] - 1
+    assert max_n > 0
+
+    wave = spherical_scalar_wave_equation(
+        wavelength, c, max_n, r, theta, phi
+    )
+
     reconstructed = np.zeros_like(r, dtype=complex)
     
-    for m, n, coefficient in coefficients:
-        if np.abs(coefficient) > 1e-14:  # Skip negligible coefficients
-            wave = spherical_scalar_wave_equation(
-                wavelength, c, m, n, r, theta, phi
-            )
-            reconstructed += coefficient * wave
+    for n in range(1, max_n + 1):
+        for m in range(-n, n + 1):
+            reconstructed += coefficients[m][n] * wave[m][n]
     
     return reconstructed
 
@@ -333,31 +309,30 @@ def spherical_vector_wave_equation(wavelength, c, max_n, r, theta, phi):
     Parameters
     ----------
     wavelength : float
-        Wavelength of the wave (in same units as r). Must be positive.
+        Wavelength of the wave. Must be positive.
     c : int
         Type of spherical radial function:
         1 - spherical Bessel function j_n(kr) (regular at origin)
         2 - spherical Neumann function y_n(kr) (singular at origin)
         3 - spherical Hankel function of the first kind h_n^(1)(kr)
         4 - spherical Hankel function of the second kind h_n^(2)(kr)
-    is_even : bool
-        even or odd, referring to the choice of the trigono-metric function in the φ-dependence.
     max_n : int
         Maximum nth degree to include.
-    r : float or array-like
-        Radial coordinate (distance from origin). Must be non-negative.
-    theta : float or array-like
-        Polar angle (colatitude) in radians. Range: [0, π].
-        0 = North pole, π/2 = equator, π = South pole.
-    phi : float or array-like
-        Azimuthal angle in radians. Range: [0, 2π] typically.
+    r : 2D ndarray
+        Radial distance, shape (n_theta, n_phi)
+    theta : 2D ndarray
+        polar angle, 0 <= theta <= pi, shape (n_theta, n_phi)
+    phi : 2D ndarray
+        azimuthal angle, 0 <= theta <= 2 pi, shape (n_theta, n_phi)
     
     Returns
     -------
         M : np.ndarray
-            Shape: (3, 2m + 1, n + 1) for all orders -m..m and degrees 0..n
+            Shape: (3, 2 * m + 1, n + 1, n_theta, n_phi) for all orders -m..m and degrees 0..n
+            m.shape: 0.,  1.,  2., ..., -3., -2., -1.
         N : np.ndarray
-            Shape: (3, 2m + 1, n + 1) for all orders -m..m and degrees 0..n
+            Shape: (3, 2 * m + 1, n + 1, n_theta, n_phi) for all orders -m..m and degrees 0..n
+            m.shape: 0.,  1.,  2., ..., -3., -2., -1.
     """
     # Input validation
     if max_n < 0:
@@ -378,7 +353,7 @@ def spherical_vector_wave_equation(wavelength, c, max_n, r, theta, phi):
     sin_theta = np.sin(theta)
     cos_theta = np.cos(theta)
     
-    ms = np.arange(-m, m+1)
+    ms = np.concatenate([np.arange(m+1), np.arange(-m, 0)])
     ms = ms.reshape((2*m+1, 1) + (1,) * r.ndim)
 
     ns = np.arange(0, n+1)
@@ -386,13 +361,14 @@ def spherical_vector_wave_equation(wavelength, c, max_n, r, theta, phi):
 
     # for all orders 0..m and degrees 0..n
     P_values, P_derivs = associated_legendre_function_sequence(m, n, cos_theta, normalized=True)
+    P_values = np.concatenate([P_values, P_values[1:][::-1]])
+    P_derivs = np.concatenate([P_derivs, P_derivs[1:][::-1]])
+    assert P_values.shape == (2*m+1, n+1, *theta.shape)
+    assert P_derivs.shape == (2*m+1, n+1, *theta.shape)
 
     # for all orders -m..m and degrees 0..n
-    P_values = np.concatenate([P_values[1:][::-1], P_values])
-    P_derivs = np.concatenate([P_derivs[1:][::-1], P_derivs])
     dP_dtheta = -sin_theta * P_derivs.clip(None, 1e14) # prevent 0 * Inf = NaN
     assert dP_dtheta.shape == (2*m+1, n+1, *theta.shape)
-    assert P_values.shape == (2*m+1, n+1, *theta.shape)
 
     # for all orders -m..m and degrees 0..n
     P_sintheta = 1j * ms * P_values / sin_theta.clip(1e-14, None) # prevent divide by 0
@@ -413,7 +389,7 @@ def spherical_vector_wave_equation(wavelength, c, max_n, r, theta, phi):
     assert exp_phi.shape == (2*m+1, 1, *phi.shape)
 
     # for all orders -m..m and degrees 0..n 
-    power_norm = spherical_power_norm( np.arange(-m, m + 1), np.arange(0, n + 1) )
+    power_norm = spherical_power_norm(ms, ns)
     power_norm = power_norm.reshape((2*m+1, n+1) + (1,) * r.ndim)
 
     shape = (3, 2 * m + 1, n + 1, *r.shape)
@@ -442,42 +418,40 @@ def spherical_vector_wave_coefficients(E_theta, E_phi, r, theta, phi, wavelength
     
     Parameters
     ----------
-    E_theta, E_phi : array-like, shape (N_points,)
-        Tangential field components at N points.
-    r, theta, phi : array-like, shape (N_points,)
-        Coordinates of the N points.
+    E_theta : 2D ndarray, complex
+        Tangential field components, shape (n_theta, n_phi).
+    E_phi : 2D ndarray, complex
+        Tangential field components, shape (n_theta, n_phi).
+    r : 2D ndarray
+        Radial distance, shape (n_theta, n_phi)
+    theta : 2D ndarray
+        polar angle, 0 <= theta <= pi, shape (n_theta, n_phi)
+    phi : 2D ndarray
+        azimuthal angle, 0 <= theta <= 2 pi, shape (n_theta, n_phi)
     wavelength : float
         Wavelength for the radial functions.
     c : int
         Type of radial function.
+        c = 1 - spherical Bessel function
+        c = 2 - spherical Neumann function
+        c = 3 - spherical Hankel function of the first kind
+        c = 4 - spherical Hankel function of the second kind
     max_n : int
         Maximum nth degree to include.
     
     Returns
     -------
-    coefficients : numpy structured array
-        Structured array with fields:
-        - 'm' : int, azimuthal quantum number
-        - 'n' : int, principal quantum number  
-        - 'coef_a' : complex, coefficient value
-        - 'coef_b' : complex, coefficient value
+    coefficients : ndarray, complex
+        shape (2, 2 * max_n + 1, max_n + 1)
     """
     E_theta = np.asarray(E_theta, dtype=complex)
     E_phi   = np.asarray(E_phi, dtype=complex)
-    r       = np.asarray(r)
     theta   = np.asarray(theta)
     phi     = np.asarray(phi)
+    r       = np.full_like(phi, r) if isinstance(r, float) else np.asarray(r)
 
     assert E_theta.shape == E_phi.shape == r.shape == theta.shape == phi.shape,\
         f"{E_theta.shape} != {E_phi.shape} != {r.shape} != {theta.shape} != {phi.shape}"
-
-    # Define dtype for structured array
-    dtype = np.dtype([
-        ('m', np.int32),
-        ('n', np.int32),
-        ('coef_a', np.complex128),
-        ('coef_b', np.complex128),
-    ])
 
     M, N = spherical_vector_wave_equation(
         wavelength=wavelength, c=c, max_n=max_n, r=r, theta=theta, phi=phi
@@ -485,21 +459,16 @@ def spherical_vector_wave_coefficients(E_theta, E_phi, r, theta, phi, wavelength
 
     weights = np.sin(theta) # try to solve high value at poles
 
-    # Calculate total number of num_coefficients
-    num_coefficients = sum(n + n + 1 for n in range(1, max_n + 1))
-    coefficients = np.zeros(num_coefficients, dtype=dtype)
+    coefficients = np.zeros(shape=(2, 2 * max_n + 1, max_n + 1), dtype=complex)
 
-    idx = 0
     for n in range(1, max_n + 1):
         for m in range(-n, n + 1):
 
-            midx = m + max_n
+            m_theta = M[1][m][n]
+            m_phi   = M[2][m][n]
 
-            m_theta = M[1][midx][n]
-            m_phi   = M[2][midx][n]
-
-            n_theta = N[1][midx][n]
-            n_phi   = N[2][midx][n]
+            n_theta = N[1][m][n]
+            n_phi   = N[2][m][n]
             
             coef_a = np.sum(weights * E_theta * m_theta.conj()) \
                    + np.sum(weights * E_phi * m_phi.conj())
@@ -515,8 +484,8 @@ def spherical_vector_wave_coefficients(E_theta, E_phi, r, theta, phi, wavelength
             if np.abs(norm_n) > 1e-14:
                 coef_b /= norm_n
 
-            coefficients[idx] = (m, n, coef_a, coef_b)
-            idx += 1
+            coefficients[0][m][n] = coef_a
+            coefficients[1][m][n] = coef_b
     
     return coefficients
 
@@ -526,10 +495,14 @@ def spherical_vector_wave_reconstruct(coefficients, r, theta, phi, wavelength, c
     
     Parameters
     ----------
-    coefficients : numpy structured array
+    coefficients : ndarray
         From spherical_scalar_wave_coefficients.
-    r, theta, phi : array-like, shape (N_points,)
-        Coordinates of the N points.
+    r : 2D ndarray
+        Radial distance, shape (n_theta, n_phi)
+    theta : 2D ndarray
+        polar angle, 0 <= theta <= pi, shape (n_theta, n_phi)
+    phi : 2D ndarray
+        azimuthal angle, 0 <= theta <= 2 pi, shape (n_theta, n_phi)
     wavelength : float
         Wavelength for the radial functions.
     c : int
@@ -539,31 +512,32 @@ def spherical_vector_wave_reconstruct(coefficients, r, theta, phi, wavelength, c
     
     Returns
     -------
-    reconstructed_field : array-like
-        Vector field reconstructed from the coefficients (r, theta, phi).
+    reconstructed_field : ndarray
+        shape (3, n_theta, n_phi) in r, theta, phi order.
     """
-    r     = np.asarray(r)
     theta = np.asarray(theta)
     phi   = np.asarray(phi)
+    r     = np.full_like(phi, r) if isinstance(r, float) else np.asarray(r)
 
     assert r.shape == theta.shape == phi.shape
 
-    max_n = np.max(coefficients["n"])
-
+    assert coefficients.ndim == 3
+    assert coefficients.shape[0] == 2
+    assert (coefficients.shape[1] - 1) // 2 == coefficients.shape[2] - 1
+    max_n = coefficients.shape[2] - 1
     assert max_n > 0
     
     M, N = spherical_vector_wave_equation(
         wavelength=wavelength, c=c, max_n=max_n, r=r, theta=theta, phi=phi
     )
 
-    shape = (3, *r.shape)
-    reconstructed = np.zeros(shape, dtype=complex)
-    
-    for m, n, a, b in coefficients:
-        if np.abs(a) > 1e-14 or np.abs(b) > 1e-14: # Skip negligible coefficients
-            midx = m + max_n
-            reconstructed[0] += a * M[0][midx][n] + b * N[0][midx][n]
-            reconstructed[1] += a * M[1][midx][n] + b * N[1][midx][n]
-            reconstructed[2] += a * M[2][midx][n] + b * N[2][midx][n]
-    
+    reconstructed = np.zeros((3, *r.shape), dtype=complex)
+    for n in range(1, max_n + 1):
+        for m in range(-n, n + 1):
+            a = coefficients[0][m][n]
+            b = coefficients[1][m][n]
+            reconstructed[0] += a * M[0][m][n] + b * N[0][m][n]
+            reconstructed[1] += a * M[1][m][n] + b * N[1][m][n]
+            reconstructed[2] += a * M[2][m][n] + b * N[2][m][n]
+
     return reconstructed

@@ -4,84 +4,65 @@ import numpy as np
 import time
 import nf2ff
 
-# use synthetic test field
-phi = np.linspace(0 * np.pi, 2 * np.pi, 360 // 4)
-theta = np.linspace(0 * np.pi, 1 * np.pi, 180 // 4)
-phi, theta = np.meshgrid(phi, theta, indexing='ij')
+max_n = 10
+c = 4
 
-print("solving...")
+wavelength = 0.003
+nf_r = 5 * wavelength
+ff_r = 1000 * wavelength
 
-wavelength = 1.0
-max_n = 20
-c = 1
-r = np.full_like(theta, 10)
-scalar = True
+nf_dataset = "data\Patch_5lmd.csv"
+ff_dataset = "data\Patch_1000lmd.csv"
 
+print("loading csv...")
+
+nf_data = np.genfromtxt(nf_dataset, delimiter=',', names=True)
+ff_data = np.genfromtxt(ff_dataset, delimiter=',', names=True)
+
+nf_phi = np.deg2rad(nf_data["Phideg"])
+nf_theta = np.deg2rad(nf_data["Thetadeg"])
+nf_E_phi = nf_data["reNearEPhiV_per_meter"] + 1j * nf_data["imNearEPhiV_per_meter"]
+nf_E_theta =  nf_data["reNearEThetaV_per_meter"] + 1j * nf_data["imNearEThetaV_per_meter"]
+
+ff_phi = np.deg2rad(ff_data["Phideg"])
+ff_theta = np.deg2rad(ff_data["Thetadeg"])
+ff_E_phi = ff_data["reNearEPhiV_per_meter"] + 1j * ff_data["imNearEPhiV_per_meter"]
+ff_E_theta =  ff_data["reNearEThetaV_per_meter"] + 1j * ff_data["imNearEThetaV_per_meter"]
+
+print("solving near field...")
 start = time.time()
 
-# select test field
-match 1:
-    case 0: power = np.sin(theta) * np.exp(1j * 2 * np.pi * phi)
-    case 1: power = np.sin(phi) * np.exp(1j * 2 * np.pi * np.sin(phi) * np.cos(theta))
-    case 2: power = (np.sin(2*phi) * np.sin(2*theta) + 1) * np.exp(1j * 3 * np.pi * np.sin(theta) * np.cos(phi))
-    case _: power = (np.sin(2*theta) * np.cos(phi)**2 + 0.3 * np.sin(5*theta) * np.sin(2*phi)) * np.exp(1j * 3 * np.pi * np.sin(theta) * np.cos(phi - np.pi/4))
-
-if scalar:
-    coeffs = nf2ff.spherical_scalar_wave_coefficients(
-        field_data=power,
-        r=r,
-        theta=theta,
-        phi=phi,
-        wavelength=wavelength,
-        c=c,
-        max_n=max_n,
-    )
-else:
-    E_theta = np.zeros_like(theta, dtype=complex)
-    E_phi = power
-
-    coeffs = nf2ff.spherical_vector_wave_coefficients(
-        E_theta = E_theta,
-        E_phi = E_phi,
-        r=r,
-        theta=theta,
-        phi=phi,
-        wavelength=wavelength,
-        c=c,
-        max_n=max_n,
-    )
+coeffs = nf2ff.spherical_vector_wave_coefficients(
+    E_theta = nf_E_theta,
+    E_phi = nf_E_phi,
+    r=nf_r,
+    theta=nf_theta,
+    phi=nf_phi,
+    wavelength=wavelength,
+    c=c,
+    max_n=max_n,
+)
 
 print("time elapsed:", time.time() - start, "seconds")
 
-print("reconstructing...")
-
+print("reconstructing far field...")
 start = time.time()
 
-if scalar:
-    recon = nf2ff.spherical_scalar_wave_reconstruct(
-        coefficients=coeffs,
-        r=r,
-        theta=theta,
-        phi=phi,
-        wavelength=wavelength,
-        c=c,
-    )
-else:
-    recon = nf2ff.spherical_vector_wave_reconstruct(
-        coefficients=coeffs,
-        r=r,
-        theta=theta,
-        phi=phi,
-        wavelength=wavelength,
-        c=c,
-    )
-    recon = np.linalg.norm(recon, axis=0) # get magnitude
-    # recon = recon[2] # get phi component
+ff_recon_r, ff_recon_theta, ff_recon_phi = nf2ff.spherical_vector_wave_reconstruct(
+    coefficients=coeffs,
+    r=ff_r,
+    theta=ff_theta,
+    phi=ff_phi,
+    wavelength=wavelength,
+    c=c,
+)
 
 print("time elapsed:", time.time() - start, "seconds")
 
 print("plotting...")
 plt.close()
+
+grid = (181,361)
 
 def spherical_to_cartesian(r, theta, phi):
     x = r * np.sin(theta) * np.cos(phi)
@@ -89,52 +70,55 @@ def spherical_to_cartesian(r, theta, phi):
     z = r * np.cos(theta)
     return x, y, z
 
-x, y, z = spherical_to_cartesian(r, theta, phi)
+ff_E_mag = np.abs(ff_E_phi)**2 + np.abs(ff_E_theta)**2
+ff_E_mag_2d = ff_E_mag.reshape(grid)
 
-phi_deg = np.degrees(phi[:, 0])
-theta_deg = np.degrees(theta[0, :])
-idx_phi180 = np.argmin(np.abs(phi_deg - 180))
-idx_theta90 = np.argmin(np.abs(theta_deg - 90))
+ff_recon_mag = np.abs(ff_recon_phi)**2 + np.abs(ff_recon_theta)**2
+ff_recon_mag_2d = ff_recon_mag.reshape(grid)
 
-abs_power = np.abs(power)
-abs_recon = np.abs(recon)
-vmax = abs_power.max()
+ff_theta_2d, ff_phi_2d, = ff_theta.reshape(grid), ff_phi.reshape(grid)
+
+vmax = np.max(ff_E_mag_2d)
 norm = plt.Normalize(vmin=0, vmax=vmax)
-colors_power = cm.viridis(norm(abs_power))
-colors_recon = cm.viridis(norm(abs_recon))
+
+error = np.abs(ff_recon_mag_2d - ff_E_mag_2d)
+error_mean = np.mean(error)
+error_max = np.max(error)
+
+print(f"error mean : {error_mean} {error_mean/vmax*100}%")
+print(f"error max  : {error_max} {error_max/vmax*100}%")
 
 fig = plt.figure(figsize=(8, 8))
 gs = plt.GridSpec(2, 2, figure=fig)
 
-ax = fig.add_subplot(gs[0, 0])
-ax.set_title("Original 2D")
-ax.set_xlabel("Theta")
-ax.set_ylabel("Phi")
-ax.imshow(colors_power, cmap="viridis")
+ax = fig.add_subplot(gs[0, 0], projection='3d')
+ax.set_title("Original Far Field 3D")
+X, Y, Z, = spherical_to_cartesian(ff_E_mag_2d, ff_theta_2d, ff_phi_2d)
+ax.plot_surface(
+    X, Y, Z,
+    facecolors=cm.viridis(norm(ff_E_mag_2d)),
+    shade=False,
+)
+ax.set_box_aspect([1,1,1])
+ax.view_init(elev=20, azim=35)
 
-ax = fig.add_subplot(gs[0, 1])
-ax.set_title("Reconstructed 2D")
-ax.set_xlabel("Theta")
-ax.set_ylabel("Phi")
-ax.imshow(colors_recon, cmap="viridis")
+ax = fig.add_subplot(gs[0, 1], projection='3d')
+ax.set_title("Reconstructed Far Field 3D")
+X, Y, Z, = spherical_to_cartesian(ff_recon_mag_2d, ff_theta_2d, ff_phi_2d)
+ax.plot_surface(
+    X, Y, Z,
+    facecolors=cm.viridis(norm(ff_recon_mag_2d)),
+    shade=False,
+)
+ax.set_box_aspect([1,1,1])
+ax.view_init(elev=20, azim=35)
 
 ax = fig.add_subplot(gs[1, 0])
-ax.set_title("Theta 90°")
-ax.set_xlabel("Phi")
-ax.set_ylabel("Power")
-ax.set_ylim(0, 2)
-ax.plot(phi_deg, abs_power[:, idx_theta90], label="original")
-ax.plot(phi_deg, abs_recon[:, idx_theta90], '--', label="reconstructed")
-ax.legend()
+ax.set_title("Original Far Field 2D")
+im = ax.imshow(norm(ff_E_mag_2d), cmap='viridis')
 
 ax = fig.add_subplot(gs[1, 1])
-ax.set_title("Phi 180°")
-ax.set_xlabel("Theta")
-ax.set_ylabel("Power")
-ax.set_ylim(0, 2)
-ax.plot(theta_deg, abs_power[idx_phi180, :], label="original")
-ax.plot(theta_deg, abs_recon[idx_phi180, :], '--', label="reconstructed")
-ax.legend()
+ax.set_title("Error")
+im = ax.imshow(error, cmap='viridis')
 
-plt.tight_layout(h_pad=2)
 plt.show()
