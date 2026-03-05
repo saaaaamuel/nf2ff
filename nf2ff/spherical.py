@@ -86,28 +86,20 @@ def spherical_power_norm(m, n):
     
     Parameters
     ----------
-    m : ndarray
+    m : int
         Order (must be non-negative integer).
-    n : ndarray
+    n : int
         Degree (must be non-negative integer).
     
     Returns
     -------
-    power_norm : ndarray
+    power_norm : int
         The power normalization
     """
-    A = 1 / np.sqrt(2 * np.pi)    # shape () → broadcasts
-
-    # Handle n=0 safely
-    B = np.zeros_like(n, dtype=float)
-    mask = n > 0
-    B[mask] = 1.0 / np.sqrt(n[mask] * (n[mask] + 1))
-
-    # Condon-Shortley phase (safe for m=0)
-    C = (-1.0) ** m               # shape (len(m), 1) → broadcasts
-
+    A = 1 / np.sqrt(2 * np.pi)
+    B = 1 / np.sqrt(n * (n + 1))
+    C = 1 if m == 0 else np.power(-m/np.abs(m), m)
     return A * B * C
-
 
 
 
@@ -153,31 +145,32 @@ def spherical_scalar_wave_equation(wavelength, c, max_n, r, theta, phi):
     if np.any(r < 0):
         raise ValueError("Radial coordinate r must be non-negative")
 
-    n_theta, n_phi = r.shape
     m = n = max_n
 
     k = 2 * np.pi / wavelength
     kr = k * r
 
-    cos_theta = np.cos(theta)
+    safe_theta = theta.clip(1e-3,np.pi-1e-3)
+    cos_theta = np.cos(safe_theta)
     
     ms = np.concatenate([np.arange(m+1), np.arange(-m, 0)])
-    ms = ms.reshape((2*m+1, 1) + (1,) * r.ndim)
+    ms = ms.reshape((2*m+1,) + (1,) * r.ndim)
 
     ns = np.arange(0, n+1)
-    ns = ns.reshape((1, n+1) + (1,) * r.ndim)
-
-    power_norm = spherical_power_norm(ms, ns)
+    ns = ns.reshape((n+1,) + (1,) * r.ndim)
 
     Z_values = spherical_radial_function(c, ns, kr)
-
     P_values, P_derivs = associated_legendre_function_sequence(m, n, cos_theta, normalized=True)
-    P_values = np.concatenate([P_values, P_values[1:][::-1]])
-
     exp_phi = np.exp(1j * ms * phi)
 
-    result = power_norm * Z_values * P_values * exp_phi
-    assert result.shape == (2 * m + 1, n + 1, n_theta, n_phi)
+    shape = (2 * m + 1, n + 1, *r.shape)
+    result = np.zeros(shape=shape, dtype=complex)
+
+    for n in range(1, max_n + 1):
+        for m in range(-n, n + 1):
+            abs_m = np.abs(m)
+            power_norm = spherical_power_norm(m, n)
+            result[m][n] = power_norm * Z_values[n] * P_values[abs_m][n] * exp_phi[m]
 
     return result
 
@@ -222,7 +215,6 @@ def spherical_scalar_wave_coefficients(field_data, r, theta, phi, wavelength, c,
     wave = spherical_scalar_wave_equation(
         wavelength, c, max_n, r, theta, phi
     )
-    # Shape: (2 * m + 1, n + 1, n_theta, n_phi)
 
     weights = np.sin(theta) # try to solve high value at poles
 
@@ -231,7 +223,7 @@ def spherical_scalar_wave_coefficients(field_data, r, theta, phi, wavelength, c,
     for n in range(1, max_n + 1):
         for m in range(-n, n + 1):
 
-            basis = wave[m][n] # Shape: (n_theta, n_phi)
+            basis = wave[m][n]
             
             coeff = np.sum(weights * field_data * basis.conj())
             
@@ -350,65 +342,56 @@ def spherical_vector_wave_equation(wavelength, c, max_n, r, theta, phi):
     m = n = max_n
 
     # pre-compute trigo
-    sin_theta = np.sin(theta)
-    cos_theta = np.cos(theta)
+    safe_theta = theta.clip(1e-3,np.pi-1e-3)
+    sin_theta = np.sin(safe_theta)
+    cos_theta = np.cos(safe_theta)
     
     ms = np.concatenate([np.arange(m+1), np.arange(-m, 0)])
-    ms = ms.reshape((2*m+1, 1) + (1,) * r.ndim)
+    ms = ms.reshape((2*m+1,) + (1,) * r.ndim)
 
     ns = np.arange(0, n+1)
-    ns = ns.reshape((1, n+1) + (1,) * r.ndim)
+    ns = ns.reshape((n+1,) + (1,) * r.ndim)
 
     # for all orders 0..m and degrees 0..n
     P_values, P_derivs = associated_legendre_function_sequence(m, n, cos_theta, normalized=True)
-    P_values = np.concatenate([P_values, P_values[1:][::-1]])
-    P_derivs = np.concatenate([P_derivs, P_derivs[1:][::-1]])
-    assert P_values.shape == (2*m+1, n+1, *theta.shape)
-    assert P_derivs.shape == (2*m+1, n+1, *theta.shape)
-
-    # for all orders -m..m and degrees 0..n
-    dP_dtheta = -sin_theta * P_derivs.clip(None, 1e14) # prevent 0 * Inf = NaN
-    assert dP_dtheta.shape == (2*m+1, n+1, *theta.shape)
-
-    # for all orders -m..m and degrees 0..n
-    P_sintheta = 1j * ms * P_values / sin_theta.clip(1e-14, None) # prevent divide by 0
-    assert P_sintheta.shape == (2*m+1, n+1, *theta.shape)
 
     # for all degrees 0..n
     Z_values = spherical_radial_function(c, ns, kr)
     Z_derivs = spherical_radial_function(c, ns, kr, derivative=True)
     dZ_dkr = kr * Z_derivs + Z_values
-    assert dZ_dkr.shape == (1, n+1, *r.shape)
 
     # for all degrees 0..n
     n_kr = ns * (ns + 1) / kr
-    assert n_kr.shape == (1, n+1, *r.shape)
 
     # for all orders -m..m
     exp_phi = np.exp(1j * ms * phi)
-    assert exp_phi.shape == (2*m+1, 1, *phi.shape)
-
-    # for all orders -m..m and degrees 0..n 
-    power_norm = spherical_power_norm(ms, ns)
-    power_norm = power_norm.reshape((2*m+1, n+1) + (1,) * r.ndim)
 
     shape = (3, 2 * m + 1, n + 1, *r.shape)
-    M = np.zeros(shape, dtype=complex)
-    N = np.zeros(shape, dtype=complex)
+    M = np.zeros(shape=shape, dtype=complex)
+    N = np.zeros(shape=shape, dtype=complex)
 
-    M_theta = power_norm * Z_values * P_sintheta * exp_phi
-    M_phi   = power_norm * -Z_values * dP_dtheta * exp_phi
+    for n in range(1, max_n + 1):
+        for m in range(-n, n + 1):
 
-    N_r     = power_norm * n_kr * Z_values * P_values * exp_phi
-    N_theta = power_norm * _kr * dZ_dkr * dP_dtheta * exp_phi
-    N_phi   = power_norm * _kr * dZ_dkr * P_sintheta * exp_phi
+            abs_m = np.abs(m)
 
-    M[1] = M_theta
-    M[2] = M_phi
+            # for all orders -m..m and degrees 0..n
+            dP_dtheta = -sin_theta * P_derivs[abs_m][n]
+            dP_dtheta = np.where(np.isfinite(dP_dtheta), dP_dtheta, 0)
 
-    N[0] = N_r
-    N[1] = N_theta
-    N[2] = N_phi
+            # for all orders -m..m and degrees 0..n
+            P_sintheta = 1j * m * P_values[abs_m][n] / sin_theta
+            P_sintheta = np.where(np.isfinite(P_sintheta), P_sintheta, 0)
+
+            # for all orders -m..m and degrees 0..n
+            power_norm = spherical_power_norm(m, n)
+
+            M[1][m][n] = power_norm * Z_values[n] * P_sintheta * exp_phi[m]
+            M[2][m][n] = power_norm * -Z_values[n] * dP_dtheta * exp_phi[m]
+
+            N[0][m][n] = power_norm * n_kr[n] * Z_values[n] * P_values[abs(m)][n] * exp_phi[m]
+            N[1][m][n] = power_norm * _kr * dZ_dkr[n] * dP_dtheta * exp_phi[m]
+            N[2][m][n] = power_norm * _kr * dZ_dkr[n] * P_sintheta * exp_phi[m]
 
     return M, N
 
@@ -507,8 +490,6 @@ def spherical_vector_wave_reconstruct(coefficients, r, theta, phi, wavelength, c
         Wavelength for the radial functions.
     c : int
         Type of radial function.
-    max_n : int
-        Maximum nth degree to include.
     
     Returns
     -------
